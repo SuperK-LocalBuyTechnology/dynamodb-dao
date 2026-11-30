@@ -22,6 +22,7 @@ import { v4 as uuidv4 } from "uuid";
 import { BaseModel } from "./base-model";
 import { CacheAdapter } from "./cache-adapter";
 import { DaoError } from "./dao-error";
+import { DaoLogger } from "./dao-logger";
 
 /** Default DynamoDB client. Replace it with `configureDao({ client })`. */
 export const client = new DynamoDB({
@@ -36,9 +37,14 @@ export interface DaoConfig {
     client?: DynamoDB;
     /** When true, `storeInCache` without a `hashKeyName` in the DAO constructor throws instead of being ignored. */
     strictCacheKeyCheck?: boolean;
+    /** Logger for the DAO's lines, e.g. your app's logger. `undefined` goes back to `console`. */
+    logger?: DaoLogger;
 }
 
-const daoConfig: { cache?: CacheAdapter; strictCacheKeyCheck: boolean } = { strictCacheKeyCheck: false };
+const daoConfig: { cache?: CacheAdapter; logger: DaoLogger; strictCacheKeyCheck: boolean } = {
+    logger: console,
+    strictCacheKeyCheck: false,
+};
 
 /**
  * Configures every BaseDAO in the process. Call it once at startup, before the first DAO call.
@@ -47,6 +53,9 @@ const daoConfig: { cache?: CacheAdapter; strictCacheKeyCheck: boolean } = { stri
 export function configureDao(config: DaoConfig): void {
     if ("cache" in config) {
         daoConfig.cache = config.cache;
+    }
+    if ("logger" in config) {
+        daoConfig.logger = config.logger ?? console;
     }
     if (config.strictCacheKeyCheck !== undefined) {
         daoConfig.strictCacheKeyCheck = config.strictCacheKeyCheck;
@@ -96,6 +105,10 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
         this.daoName = this.constructor.name.replace(/DAO$/, "").toLowerCase();
         this.hashKeyName = hashKeyName;
         this.rangeKeyName = rangeKeyName;
+    }
+
+    private get logger(): DaoLogger {
+        return daoConfig.logger;
     }
 
     /**
@@ -225,7 +238,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 }
             }
         }
-        console.log(`return statement ${JSON.stringify(flattenObjectResult)}`);
+        this.logger.debug({
+            message: "Update expression attributes",
+            daoName: this.daoName,
+            attributes: flattenObjectResult,
+        });
         return flattenObjectResult;
     }
 
@@ -287,18 +304,31 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                     updateItems.push(updatedItem);
                     this.handleCacheOperation(updatedItem, storeInCache, cacheTtl);
                 } else {
-                    console.log(`BatchUpdateFailure: Failed to update item at index ${index}: ${result.reason}`);
+                    this.logger.info({
+                        message: "BatchUpdateFailure: Failed to update item",
+                        daoName: this.daoName,
+                        index,
+                        error: result.reason,
+                    });
                     items.push(batch[index]);
                 }
             });
 
-            console.log(`${success}/${totalToUpdate}`);
+            this.logger.info({
+                message: "Batch update progress",
+                daoName: this.daoName,
+                successCount: success,
+                totalCount: totalToUpdate,
+            });
         }
 
         if (loopCount > totalLoops + 5) {
-            console.log(
-                `BatchUpdateFailure: Failed to do batch update ${totalToUpdate - success}/${totalToUpdate} items`
-            );
+            this.logger.info({
+                message: "BatchUpdateFailure: Failed to do batch update",
+                daoName: this.daoName,
+                failedCount: totalToUpdate - success,
+                totalCount: totalToUpdate,
+            });
         }
 
         return updateItems;
@@ -375,16 +405,23 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 } else if (isRetryableBatchPutError(res.reason)) {
                     failedSegments.push(segment[index]);
                 } else {
-                    const error = res.reason as { name?: string; message?: string };
-                    console.log(
-                        `ParallelBatchPutFailure: non-retryable ${error?.name} for ${segment[index].length} item(s): ${error?.message}`
-                    );
+                    this.logger.info({
+                        message: "ParallelBatchPutFailure: non-retryable error",
+                        daoName: this.daoName,
+                        itemCount: segment[index].length,
+                        error: res.reason,
+                    });
                     throw res.reason;
                 }
             });
             let delaySeconds = 0;
             if (failedSegments.length > 0) {
-                console.log(`There are failed items ${maxSegmentsLength} ${maxSegments.length}`);
+                this.logger.info({
+                    message: "There are failed items",
+                    daoName: this.daoName,
+                    initialSegmentCount: maxSegmentsLength,
+                    segmentCount: maxSegments.length,
+                });
                 if (maxSegments.length >= maxSegmentsLength + 10) {
                     throw new Error(
                         `ParallelBatchPutFailure: gave up after 10 retries with ${failedSegments.length} batch(es) still failing`
@@ -402,7 +439,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 await delay(delaySeconds);
             }
         }
-        console.log(`total time for complete parallel put ${Date.now() - startTime}`);
+        this.logger.info({
+            message: "Total time for complete parallel put",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
         return putItems;
     }
 
@@ -438,7 +479,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 });
             });
         }
-        console.log(`total time for complete parallel delete ${Date.now() - startTime}`);
+        this.logger.info({
+            message: "Total time for complete parallel delete",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
         return putItems;
     }
 
@@ -465,7 +510,7 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
             }
 
             if (items.length % 100000 == 0) {
-                console.log("read 100K");
+                this.logger.info({ message: "Parallel scan progress", daoName: this.daoName, itemCount: items.length });
             }
         }
         return items;
@@ -748,7 +793,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 resultItems = resultItems.concat(res);
             });
         }
-        console.debug(`total time for complete parallel get ${Date.now() - startTime}`);
+        this.logger.debug({
+            message: "Total time for complete parallel get",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
         return resultItems;
     }
     async parallelQuery(
@@ -772,7 +821,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
                 results.push(...queryResult);
             }
         }
-        console.debug(`total time for complete parallel query ${Date.now() - startTime}`);
+        this.logger.debug({
+            message: "Total time for complete parallel query",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
         return results;
     }
     async customQuery(
@@ -790,10 +843,18 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
 
             storeInCache = this.handleCacheOperation(item, storeInCache, cacheTtl);
             if (items.length % 100 === 0) {
-                console.debug(`read ${items.length} items for current query`);
+                this.logger.debug({
+                    message: "Read items for current query",
+                    daoName: this.daoName,
+                    itemCount: items.length,
+                });
             }
         }
-        console.debug(`total time for complete query ${Date.now() - startTime}`);
+        this.logger.debug({
+            message: "Total time for complete query",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
 
         return items;
     }
@@ -819,7 +880,11 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
         }
         const lastEvaluatedKey = results.pages().lastEvaluatedKey;
 
-        console.log(`total time for pagination query ${Date.now() - startTime}`);
+        this.logger.info({
+            message: "Total time for pagination query",
+            daoName: this.daoName,
+            durationMs: Date.now() - startTime,
+        });
         return {
             items: items,
             continuationToken: lastEvaluatedKey ? await this.encode(lastEvaluatedKey) : null,
@@ -868,7 +933,7 @@ export class BaseDAO<T extends BaseModel, K extends keyof T = any, R extends key
         if (continuationToken) {
             try {
                 const lastEvaluatedKey = JSON.parse(Buffer.from(continuationToken, "base64").toString("utf8"));
-                console.log("Incoming Last Evaluted Key " + lastEvaluatedKey);
+                this.logger.info({ message: "Incoming Last Evaluated Key", daoName: this.daoName, lastEvaluatedKey });
                 return lastEvaluatedKey;
             } catch (_error) {
                 throw new Error("Invalid continuationToken");

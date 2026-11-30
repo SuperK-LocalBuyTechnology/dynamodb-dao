@@ -55,11 +55,12 @@ configureDao({
 });
 ```
 
-| Option                | Default                               | Meaning                                                                               |
-| --------------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
-| `client`              | `new DynamoDB({ maxAttempts: 10 })`   | Your own DynamoDB client (region, endpoint, credentials, retries).                    |
-| `cache`               | none                                  | A `CacheAdapter`. Without one, `fromCache` / `storeInCache` do nothing.               |
-| `strictCacheKeyCheck` | `false`                               | Throw when `storeInCache` is used by a DAO constructed without a hash key name.       |
+| Option                | Default                             | Meaning                                                                               |
+| --------------------- | ----------------------------------- | ------------------------------------------------------------------------------------- |
+| `client`              | `new DynamoDB({ maxAttempts: 10 })` | Your own DynamoDB client (region, endpoint, credentials, retries).                    |
+| `cache`               | none                                | A `CacheAdapter`. Without one, `fromCache` / `storeInCache` do nothing.               |
+| `strictCacheKeyCheck` | `false`                             | Throw when `storeInCache` is used by a DAO constructed without a hash key name.       |
+| `logger`              | `console`                           | Any object with `trace`, `debug`, `info`, `warn` and `error`, e.g. your app's logger. |
 
 ### Caching
 
@@ -76,6 +77,24 @@ interface CacheAdapter {
 For example, `node-cache` already fits: `configureDao({ cache: new NodeCache() })`. Cache keys are
 `<daoName>_<hashKey>[_<rangeKey>]`, where `daoName` is the class name without the `DAO` suffix, lower-cased.
 Writes and deletes through the DAO keep the cache in sync. The cache needs a hash key name in the DAO constructor.
+
+### Logging
+
+Each DAO log line is one object: a fixed `message`, `daoName`, then the values as fields. The DAO calls
+`logger.debug` or `logger.info` with it.
+
+Pass your own logger with `configureDao({ logger })`, and the DAO's lines follow its levels, format and buffering.
+Any object with the methods below works, such as `console` or a Powertools `Logger`. Without one, the DAO uses `console`.
+
+```ts
+interface DaoLogger {
+    trace(message?: any, ...optionalParams: any[]): void;
+    debug(message?: any, ...optionalParams: any[]): void;
+    info(message?: any, ...optionalParams: any[]): void;
+    warn(message?: any, ...optionalParams: any[]): void;
+    error(message?: any, ...optionalParams: any[]): void;
+}
+```
 
 ### Errors
 
